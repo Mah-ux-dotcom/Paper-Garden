@@ -30,8 +30,10 @@ export function createScene(): Scene {
     new PlaneGeometry(40, 40),
     new MeshStandardMaterial({ color: 0xe6e0d0, roughness: 0.95 }),
   );
+  ground.name = "ground";
   ground.rotation.x = -Math.PI / 2;
-  ground.position.y = -1.2;
+  // local-floor reference space puts the real floor at y = 0
+  ground.position.y = 0;
   scene.add(ground);
 
   return scene;

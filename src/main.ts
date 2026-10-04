@@ -80,6 +80,25 @@ async function main(): Promise<void> {
   const button = XRButton.createButton(renderer, sessionInit);
   document.body.appendChild(button);
 
+  // In passthrough (immersive-ar) the real room must show through, so drop the
+  // virtual background, fog and ground while the session runs.
+  const background = scene.background;
+  const fog = scene.fog;
+  const ground = scene.getObjectByName("ground");
+  renderer.xr.addEventListener("sessionstart", () => {
+    const session = renderer.xr.getSession();
+    const passthrough = session?.environmentBlendMode !== "opaque";
+    if (!passthrough) return;
+    scene.background = null;
+    scene.fog = null;
+    if (ground) ground.visible = false;
+  });
+  renderer.xr.addEventListener("sessionend", () => {
+    scene.background = background;
+    scene.fog = fog;
+    if (ground) ground.visible = true;
+  });
+
   const clock = new Clock();
 
   renderer.setAnimationLoop(() => {
