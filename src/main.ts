@@ -62,6 +62,9 @@ async function main(): Promise<void> {
   for (const handMesh of handTracker.meshes) {
     scene.add(handMesh);
   }
+  for (const indicator of handTracker.indicators) {
+    scene.add(indicator);
+  }
 
   // IWER must be set up BEFORE the XR button is created, because the button
   // calls navigator.xr.isSessionSupported. If there's no real WebXR, install
