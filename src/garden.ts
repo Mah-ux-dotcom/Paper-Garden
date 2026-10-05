@@ -3,16 +3,20 @@ import {
   ConeGeometry,
   CylinderGeometry,
   DodecahedronGeometry,
+  DoubleSide,
   Group,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
   Object3D,
+  Shape,
+  ShapeGeometry,
   Vector3,
 } from "three";
 import { currentPolygon, foldAll } from "./fold/engine";
 import { modelById, type OrigamiModel } from "./fold/models";
 import { FoldMesh } from "./foldMesh";
+import { Label } from "./ui";
 
 const LAYER = 0.004;
 
@@ -74,7 +78,19 @@ interface Resident {
   home: Vector3;
   phase: number;
   arrive: number;
+  onWater: boolean;
 }
+
+const POND = new Vector3(0.07, 0, 0.03);
+const TREE = new Vector3(-0.09, 0, -0.07);
+
+const HEART = (() => {
+  const s = new Shape();
+  s.moveTo(0, -0.008);
+  s.bezierCurveTo(-0.012, 0.0, -0.008, 0.01, 0, 0.005);
+  s.bezierCurveTo(0.008, 0.01, 0.012, 0.0, 0, -0.008);
+  return new ShapeGeometry(s, 8);
+})();
 
 /**
  * A little low-poly garden on the table. Creatures stand in it as paper
@@ -82,6 +98,9 @@ interface Resident {
  */
 export class Garden extends Group {
   private residents: Resident[] = [];
+  private hearts: { mesh: Mesh; age: number; drift: number }[] = [];
+  private bubble = new Label("", { width: 0.11, height: 0.032, fontSize: 0.0105, bold: true, background: "rgba(255,255,255,0.95)", radius: 0.016 });
+  private wishIndex: number | null = null;
   readonly radius = 0.18;
 
   constructor() {
@@ -96,7 +115,7 @@ export class Garden extends Group {
 
     const pond = new Mesh(new CircleGeometry(0.045, 10), new MeshStandardMaterial({ color: 0x6cb4d8, roughness: 0.3, metalness: 0.1 }));
     pond.rotation.x = -Math.PI / 2;
-    pond.position.set(0.07, 0.001, 0.03);
+    pond.position.set(POND.x, 0.001, POND.z);
     this.add(pond);
 
     const tree = new Group();
@@ -107,8 +126,10 @@ export class Garden extends Group {
     const crown2 = new Mesh(new ConeGeometry(0.028, 0.06, 7), flat(0x5e9e57));
     crown2.position.y = 0.12;
     tree.add(trunk, crown, crown2);
-    tree.position.set(-0.09, 0, -0.07);
+    tree.position.copy(TREE);
     this.add(tree);
+    this.bubble.visible = false;
+    this.add(this.bubble);
 
     for (let i = 0; i < 6; i++) {
       const rock = new Mesh(new DodecahedronGeometry(0.006 + Math.random() * 0.006, 0), flat(0xb8b2a6));
@@ -132,35 +153,63 @@ export class Garden extends Group {
 
   /** Spots on the grass, back row first, keeping clear of the pond and tree. */
   private static slots: Vector3[] = (() => {
-    const pond = new Vector3(0.07, 0, 0.03);
-    const tree = new Vector3(-0.09, 0, -0.07);
     const out: Vector3[] = [];
     for (const r of [0.065, 0.12, 0.0]) {
       for (let k = 0; k < 8; k++) {
         const a = (k / 8) * Math.PI * 2 + r * 7;
         const p = new Vector3(Math.cos(a) * r, 0, Math.sin(a) * r);
-        if (p.distanceTo(pond) > 0.07 && p.distanceTo(tree) > 0.06 && !out.some((q) => q.distanceTo(p) < 0.06)) out.push(p);
+        if (p.distanceTo(POND) > 0.07 && p.distanceTo(TREE) > 0.06 && !out.some((q) => q.distanceTo(p) < 0.06)) out.push(p);
       }
     }
     return out.sort((a, b) => a.z - b.z);
   })();
 
-  /** Where the next creature will live, in garden-local coordinates. */
-  nextHome(): Vector3 {
-    const i = this.residents.length;
-    const slot = Garden.slots[i % Garden.slots.length].clone();
+  /** Boats float on the pond instead of standing on the grass. */
+  private static pondSlots: Vector3[] = [
+    new Vector3(POND.x, 0, POND.z),
+    new Vector3(POND.x - 0.02, 0, POND.z + 0.02),
+    new Vector3(POND.x + 0.02, 0, POND.z - 0.015),
+  ];
+
+  /** Where the next creature of this model will live, in garden-local coordinates. */
+  nextHome(model: string): Vector3 {
+    const onWater = modelById(model).idle === "swim";
+    const list = onWater ? Garden.pondSlots : Garden.slots;
+    const i = this.residents.filter((r) => r.onWater === onWater).length;
+    const slot = list[i % list.length].clone();
     // Once every spot is taken, newcomers squeeze in slightly to the side.
-    const round = Math.floor(i / Garden.slots.length);
+    const round = Math.floor(i / list.length);
     return slot.add(new Vector3(round * 0.018, 0, round * 0.012));
   }
 
   /** Adds a creature (already built). It keeps its world transform while moving into the garden. */
   addResident(obj: Object3D, model: string): void {
-    const home = this.nextHome();
+    const home = this.nextHome(model);
+    const idle = modelById(model).idle;
     this.attach(obj);
     obj.position.copy(home);
     obj.rotation.set(0, 0, 0);
-    this.residents.push({ obj, idle: modelById(model).idle, home, phase: Math.random() * 10, arrive: 0 });
+    this.residents.push({ obj, idle, home, phase: Math.random() * 10, arrive: 0, onWater: idle === "swim" });
+  }
+
+  /** Shows a thought bubble over one resident (or hides it with null). */
+  setWish(index: number | null, text = ""): void {
+    this.wishIndex = index;
+    this.bubble.visible = index !== null && index < this.residents.length;
+    if (this.bubble.visible) this.bubble.setText(text);
+  }
+
+  /** Hearts float up from a resident whose wish came true. */
+  celebrate(index: number): void {
+    const r = this.residents[index];
+    if (!r) return;
+    for (let i = 0; i < 7; i++) {
+      const heart = new Mesh(HEART, new MeshBasicMaterial({ color: 0xe8536f, transparent: true, side: DoubleSide, depthWrite: false }));
+      heart.position.copy(r.obj.position).add(new Vector3((Math.random() - 0.5) * 0.05, 0.06, (Math.random() - 0.5) * 0.03));
+      heart.scale.setScalar(0.6 + Math.random() * 0.6);
+      this.add(heart);
+      this.hearts.push({ mesh: heart, age: -i * 0.12, drift: (Math.random() - 0.5) * 0.03 });
+    }
   }
 
   update(dt: number, time: number): void {
@@ -169,20 +218,49 @@ export class Garden extends Group {
       const t = time + r.phase;
       const p = r.obj.position;
       p.copy(r.home);
-      // Small wander loop around home.
-      p.x += Math.sin(t * 0.35) * 0.012;
-      p.z += Math.cos(t * 0.27) * 0.01;
       r.obj.rotation.set(0, Math.sin(t * 0.3) * 0.5, 0);
-      if (r.idle === "hop") {
-        p.y = Math.max(0, Math.sin(t * 3.2)) * 0.012;
-      } else if (r.idle === "tilt") {
-        r.obj.rotation.z = Math.sin(t * 1.3) * 0.15;
+      if (r.onWater) {
+        // Bob gently on the pond.
+        p.x += Math.sin(t * 0.4) * 0.006;
+        p.y = Math.sin(t * 1.5) * 0.003;
+        r.obj.rotation.z = Math.sin(t * 1.5 + 1) * 0.1;
       } else {
-        p.y = 0.01 + Math.sin(t * 1.5) * 0.006;
-        r.obj.rotation.z = Math.sin(t * 1.5 + 1) * 0.12;
+        // Small wander loop around home.
+        p.x += Math.sin(t * 0.35) * 0.012;
+        p.z += Math.cos(t * 0.27) * 0.01;
+        if (r.idle === "hop") {
+          p.y = Math.max(0, Math.sin(t * 3.2)) * 0.012;
+        } else if (r.idle === "tilt") {
+          r.obj.rotation.z = Math.sin(t * 1.3) * 0.15;
+        } else if (r.idle === "waddle") {
+          r.obj.rotation.z = Math.sin(t * 5) * 0.12;
+          p.y = Math.abs(Math.sin(t * 5)) * 0.004;
+        } else {
+          r.obj.rotation.z = Math.sin(t * 1.1) * 0.08;
+        }
       }
       const s = 0.6 + 0.4 * r.arrive + (r.arrive < 1 ? Math.sin(r.arrive * Math.PI) * 0.2 : 0);
       r.obj.scale.setScalar(s);
     }
+
+    const wisher = this.wishIndex === null ? null : this.residents[this.wishIndex];
+    if (wisher) {
+      this.bubble.position.copy(wisher.obj.position);
+      this.bubble.position.y += 0.135 + Math.sin(time * 2) * 0.004;
+    }
+
+    this.hearts = this.hearts.filter((h) => {
+      h.age += dt;
+      const k = Math.max(0, h.age);
+      h.mesh.visible = h.age >= 0;
+      h.mesh.position.y += dt * 0.06;
+      h.mesh.position.x += Math.sin(k * 4) * h.drift * dt * 4;
+      (h.mesh.material as MeshBasicMaterial).opacity = Math.max(0, 1 - k / 1.6);
+      if (k > 1.6) {
+        this.remove(h.mesh);
+        return false;
+      }
+      return true;
+    });
   }
 }

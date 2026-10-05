@@ -3,7 +3,7 @@ import { MODELS, modelById, type OrigamiModel } from "./fold/models";
 import { Garden, buildCreature } from "./garden";
 import type { HandTracker, Handedness } from "./hands";
 import { PaperView } from "./paperView";
-import { loadSave, writeSave, type SaveData } from "./save";
+import { loadSave, writeSave, type FoldMode, type SaveData } from "./save";
 import { sfx } from "./sound";
 import { Button, Label } from "./ui";
 
@@ -22,9 +22,13 @@ const DESIGN_EYE_HEIGHT = 1.22;
 
 type State = "fold" | "alive" | "flying" | "real";
 
-function todaysModelIndex(): number {
-  const day = Math.floor((Date.now() - Date.UTC(2026, 0, 1)) / 86_400_000);
-  return ((day % MODELS.length) + MODELS.length) % MODELS.length;
+function todayString(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function dayNumber(): number {
+  return Math.floor((Date.now() - Date.UTC(2026, 0, 1)) / 86_400_000);
 }
 
 function ease(t: number): number {
@@ -52,6 +56,7 @@ export class Game {
 
   private save: SaveData;
   private model: OrigamiModel;
+  private mode: FoldMode = "daily";
   private state: State = "fold";
   private stateTime = 0;
   private activeHand: Handedness | "mouse" | null = null;
@@ -91,8 +96,8 @@ export class Game {
     this.title.position.set(0, 1.2, -0.47);
     this.instructions = new Label("", { width: 0.3, height: 0.07, fontSize: 0.0125 });
     this.instructions.position.set(0, 1.143, -0.457);
-    this.toast = new Label("", { width: 0.22, height: 0.05, fontSize: 0.013, background: "rgba(255,244,214,0.95)", bold: true });
-    this.toast.position.set(0.3, 1.0, -0.42);
+    this.toast = new Label("", { width: 0.24, height: 0.075, fontSize: 0.0115, background: "rgba(255,244,214,0.95)", bold: true });
+    this.toast.position.set(0.3, 1.03, -0.42);
     this.toast.rotation.y = -0.65;
     for (const l of [this.title, this.instructions]) l.rotation.x = -0.28;
     this.rig.add(this.title, this.instructions, this.toast);
@@ -123,8 +128,14 @@ export class Game {
     }
 
     const start = this.save.current;
-    this.model = start ? modelById(start.model) : MODELS[todaysModelIndex()];
+    if (start) {
+      this.model = modelById(start.model);
+      this.mode = start.mode ?? "free";
+    } else {
+      [this.model, this.mode] = this.chooseNext();
+    }
     this.paper.setModel(this.model, start?.step ?? 0);
+    this.garden.setWish(this.save.wish?.by ?? null, this.wishBubbleText());
     this.applyReach();
     this.enterFold();
 
@@ -139,8 +150,46 @@ export class Game {
   }
 
   private persist(): void {
-    this.save.current = { model: this.model.id, step: this.paper.stepIndex };
+    this.save.current = { model: this.model.id, step: this.paper.stepIndex, mode: this.mode };
     writeSave(this.save);
+  }
+
+  /** Daily fold first, then whatever a garden creature is wishing for, then the next unlocked model. */
+  private chooseNext(): [OrigamiModel, FoldMode] {
+    const unlocked = MODELS.filter((m) => this.save.unlocked.includes(m.id));
+    if (this.save.lastDaily !== todayString()) return [unlocked[dayNumber() % unlocked.length], "daily"];
+    if (this.save.wish) return [modelById(this.save.wish.model), "wish"];
+    const i = unlocked.findIndex((m) => m.id === this.model?.id);
+    return [unlocked[(i + 1) % unlocked.length], "free"];
+  }
+
+  private wisherName(): string {
+    const by = this.save.wish ? this.save.garden[this.save.wish.by] : undefined;
+    return by ? modelById(by.model).name : "";
+  }
+
+  private wishBubbleText(): string {
+    return this.save.wish ? `Wish: a ${modelById(this.save.wish.model).name}` : "";
+  }
+
+  /**
+   * A random resident wishes for a friend. Wishes bring in models the player
+   * hasn't unlocked yet; once everything is unlocked they ask for any other.
+   */
+  private makeWish(): string | null {
+    const n = this.save.garden.length;
+    if (n === 0) return null;
+    const by = Math.floor(Math.random() * n);
+    const wisher = this.save.garden[by].model;
+    const locked = MODELS.filter((m) => !this.save.unlocked.includes(m.id));
+    const others = MODELS.filter((m) => m.id !== wisher);
+    const pick = locked[0] ?? others[Math.floor(Math.random() * others.length)];
+    const isNew = !this.save.unlocked.includes(pick.id);
+    if (isNew) this.save.unlocked.push(pick.id);
+    this.save.wish = { by, model: pick.id };
+    this.garden.setWish(by, this.wishBubbleText());
+    const name = modelById(wisher).name;
+    return isNew ? `Your ${name} wishes for a ${pick.name} friend! New fold unlocked.` : `Your ${name} wishes for a ${pick.name} friend!`;
   }
 
   private setVisibleButtons(...shown: Button[]): void {
@@ -159,8 +208,9 @@ export class Game {
     this.paper.sheet.rotation.set(0, 0, 0);
     this.paper.mesh.setGlow(0);
     this.setVisibleButtons(this.undoBtn, this.assistBtn, this.reachBtn);
-    const today = this.model === MODELS[todaysModelIndex()];
-    this.title.setText(`${today ? "Today's fold" : "Next fold"}: ${this.model.name}`);
+    const title =
+      this.mode === "daily" ? "Today's fold" : this.mode === "wish" ? `${this.wisherName()}'s wish` : "Next fold";
+    this.title.setText(`${title}: ${this.model.name}`);
     this.updateInstructions();
     if (this.paper.done) this.becomeAlive();
   }
@@ -237,8 +287,7 @@ export class Game {
     this.stateTime = 0;
     this.paper.setInteractive(false);
     this.paper.setEyes(true);
-    this.save.current = { model: this.model.id, step: this.model.steps.length };
-    writeSave(this.save);
+    this.persist();
     sfx.alive();
     this.title.setText(`Your ${this.model.name} is alive!`);
     this.instructions.setText("Add it to your garden, or learn to fold it with real paper.");
@@ -258,6 +307,12 @@ export class Game {
     } else if (idle === "tilt") {
       sheet.rotation.z = Math.sin(time * 1.6) * 0.18;
       sheet.position.z = 0.01;
+    } else if (idle === "waddle") {
+      sheet.rotation.z = Math.sin(time * 6) * 0.12;
+      sheet.position.z = 0.008 + Math.abs(Math.sin(time * 6)) * 0.008;
+    } else if (idle === "sway") {
+      sheet.rotation.z = Math.sin(time * 1.4) * 0.12;
+      sheet.position.z = 0.012 + Math.sin(time * 2.8) * 0.006;
     } else {
       sheet.position.z = 0.012 + Math.sin(time * 2) * 0.008;
       sheet.position.x = Math.sin(time * 1.2) * 0.012;
@@ -329,7 +384,7 @@ export class Game {
     const creature = buildCreature(this.model, color, PAPER_SIZE * CREATURE_SCALE, realFold);
     const from = (this.paper.visible ? this.paper : this.guide).getWorldPosition(new Vector3());
     const qFrom = this.paper.getWorldQuaternion(new Quaternion());
-    const to = this.garden.localToWorld(this.garden.nextHome());
+    const to = this.garden.localToWorld(this.garden.nextHome(this.model.id));
     const qTo = this.garden.getWorldQuaternion(new Quaternion());
     this.rig.parent!.add(creature);
     creature.position.copy(from);
@@ -343,8 +398,8 @@ export class Game {
     this.title.setText("Off to the garden!");
 
     this.save.garden.push({ model: this.model.id, color, realFold });
-    this.model = MODELS[(MODELS.indexOf(this.model) + 1) % MODELS.length];
-    this.save.current = { model: this.model.id, step: 0 };
+    if (this.mode === "daily") this.save.lastDaily = todayString();
+    this.save.current = null;
     writeSave(this.save);
     sfx.swish();
   }
@@ -360,19 +415,39 @@ export class Game {
     f.obj.scale.setScalar(f.s0 + (1 - f.s0) * k);
     f.obj.rotation.y += Math.sin(k * Math.PI) * 1.5;
     if (f.t >= 1) {
-      this.garden.addResident(f.obj, this.save.garden[this.save.garden.length - 1].model);
+      const arrived = this.save.garden[this.save.garden.length - 1].model;
+      this.garden.addResident(f.obj, arrived);
       this.flight = null;
       sfx.pop();
+      const messages: string[] = [];
+
+      // Did this creature grant someone's wish?
+      const wish = this.save.wish;
+      if (wish && wish.model === arrived) {
+        messages.push(`${this.wisherName()}'s wish came true!`);
+        this.garden.celebrate(wish.by);
+        this.save.wishesGranted++;
+        this.save.wish = null;
+        this.garden.setWish(null);
+        setTimeout(() => sfx.fanfare(), 200);
+      }
+      if (!this.save.wish) {
+        const wishText = this.makeWish();
+        if (wishText) messages.push(wishText);
+      }
+
       const count = this.save.garden.length;
       if (count % UNLOCK_EVERY === 0 && count / UNLOCK_EVERY < PAPER_COLORS.length) {
-        const unlocked = PAPER_COLORS[count / UNLOCK_EVERY];
-        this.showToast(`New paper unlocked: ${unlocked.name}!`);
+        messages.push(`New paper colour: ${PAPER_COLORS[count / UNLOCK_EVERY].name}!`);
         setTimeout(() => sfx.fanfare(), 250);
-      } else {
-        this.showToast(`${count} creature${count === 1 ? "" : "s"} in your garden`);
       }
+      if (messages.length === 0) messages.push(`${count} creatures in your garden`);
+      this.showToast(messages.join("\n"));
+
+      [this.model, this.mode] = this.chooseNext();
       this.paper.setColor(this.paperColor());
       this.paper.setModel(this.model, 0);
+      this.persist();
       this.paper.sheet.scale.setScalar(PAPER_SIZE);
       this.enterFold();
     }
@@ -381,7 +456,7 @@ export class Game {
   private showToast(text: string): void {
     this.toast.setText(text);
     this.toast.visible = true;
-    this.toastTime = 3.5;
+    this.toastTime = 3 + text.length * 0.03;
   }
 
   // ---------- Input ----------

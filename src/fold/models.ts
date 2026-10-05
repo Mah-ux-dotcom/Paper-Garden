@@ -9,12 +9,15 @@ export interface OrigamiModel {
   /** Nose position, optional. */
   nose?: Vec2;
   /** How the finished creature behaves when it comes alive. */
-  idle: "hop" | "tilt" | "swim";
+  idle: "hop" | "tilt" | "swim" | "sway" | "waddle";
   /** Rotation (radians) of the finished creature so it faces the right way. */
   creatureRotation: number;
 }
 
 const A = Math.SQRT1_2; // half-diagonal of the unit square
+
+/** The first three are unlocked from the start; the rest are unlocked by garden wishes. */
+export const STARTER_MODELS = ["puppy", "cat", "whale"];
 
 export const MODELS: OrigamiModel[] = [
   {
@@ -57,6 +60,70 @@ export const MODELS: OrigamiModel[] = [
     eyes: [[-0.12, 0.2]],
     idle: "swim",
     creatureRotation: Math.PI / 2,
+  },
+  {
+    id: "penguin",
+    name: "Penguin",
+    steps: [
+      { from: [-A, 0], to: [0, 0], text: "Fold the left corner to the centre." },
+      { from: [A, 0], to: [0, 0], text: "Fold the right corner to the centre." },
+      { from: [0, A], to: [0, 0.12], text: "Fold the top point down to make the head." },
+      { from: [0, -A], to: [0, -0.42], text: "Fold the bottom point up to make the feet." },
+    ],
+    eyes: [[-0.07, 0.3], [0.07, 0.3]],
+    nose: [0, 0.22],
+    idle: "waddle",
+    creatureRotation: 0,
+  },
+  {
+    id: "frog",
+    name: "Frog",
+    steps: [
+      { from: [0, A], to: [0, -A], text: "Fold the top corner down to the bottom corner." },
+      { from: [A, 0], to: [0.33, 0.12], text: "Fold the right corner up a little to make an eye bump." },
+      { from: [-A, 0], to: [-0.33, 0.12], text: "Fold the left corner up for the other eye bump." },
+      { from: [0, -A], to: [0, -0.18], text: "Fold the bottom point up to make a big smile." },
+    ],
+    eyes: [[-0.3, 0.02], [0.3, 0.02]],
+    idle: "hop",
+    creatureRotation: 0,
+  },
+  {
+    id: "tulip",
+    name: "Tulip",
+    steps: [
+      { from: [0, -A], to: [0, A], text: "Fold the bottom corner up to the top corner." },
+      { from: [A, 0], to: [0.24, 0.6], text: "Fold the right corner up at a slant to make a petal." },
+      { from: [-A, 0], to: [-0.24, 0.6], text: "Fold the left corner up for the other petal." },
+    ],
+    eyes: [[-0.08, 0.2], [0.08, 0.2]],
+    idle: "sway",
+    creatureRotation: 0,
+  },
+  {
+    id: "bird",
+    name: "Bird",
+    steps: [
+      { from: [-A, 0], to: [0, A - 1], text: "Fold the left corner to the middle line." },
+      { from: [A, 0], to: [0, A - 1], text: "Fold the right corner to the middle line." },
+      { from: [0, -A], to: [0, 0.05], text: "Fold the bottom point up to make the wings." },
+      { from: [0, A], to: [-0.12, 0.42], text: "Fold the top tip over to make a little beak." },
+    ],
+    eyes: [[0.05, 0.36]],
+    idle: "sway",
+    creatureRotation: 0,
+  },
+  {
+    id: "boat",
+    name: "Sailboat",
+    steps: [
+      { from: [0, -A], to: [0, A], text: "Fold the bottom corner up to the top corner to make the sail." },
+      { from: [0, 0], to: [0, 0.28], text: "Fold the bottom edge up to make the boat." },
+      { from: [0, A], to: [0.14, 0.46], text: "Fold the top tip over to make a flag." },
+    ],
+    eyes: [[-0.14, 0.2], [0.14, 0.2]],
+    idle: "swim",
+    creatureRotation: 0,
   },
 ];
 
