@@ -1,19 +1,25 @@
 import "./style.css";
-import { PerspectiveCamera, WebGLRenderer, Clock } from "three";
+import { PerspectiveCamera, Timer, Vector3, WebGLRenderer, type Object3D } from "three";
 import { XRButton } from "three/examples/jsm/webxr/XRButton.js";
 import { createScene } from "./scene";
 import { HandTracker } from "./hands";
-import { createPaper } from "./paper";
+import { Game } from "./game";
+import { MousePointer } from "./pointer";
+import { unlockAudio } from "./sound";
 
-async function setupIWER(): Promise<void> {
+async function setupIWER(): Promise<unknown> {
   const { XRDevice, metaQuest3 } = await import("iwer");
   const { DevUI } = await import("@iwer/devui");
 
   const device = new XRDevice(metaQuest3);
   device.primaryInputMode = "hand";
-  device.installRuntime();
+  // Desktop Chrome exposes navigator.xr even with no headset attached, so
+  // force the emulator in (we only get here when no real XR session is available).
+  device.installRuntime({ forceInstall: true });
 
-  device.installDevUI(DevUI);
+  // ?nodevui lets automated tests drive the emulated hands directly.
+  if (!new URLSearchParams(location.search).has("nodevui")) device.installDevUI(DevUI);
+  return device;
 }
 
 async function checkRealWebXR(): Promise<boolean> {
@@ -39,14 +45,10 @@ function createRenderer(): WebGLRenderer {
 }
 
 function createCamera(): PerspectiveCamera {
-  const camera = new PerspectiveCamera(
-    70,
-    window.innerWidth / window.innerHeight,
-    0.01,
-    100,
-  );
-  camera.position.set(0, 1.1, 0.3);
-  camera.lookAt(0, 1.1, 0);
+  // Desktop view: sitting at the table, looking down at the paper.
+  const camera = new PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.01, 100);
+  camera.position.set(0.04, 1.26, 0.22);
+  camera.lookAt(0.07, 1.0, -0.4);
   return camera;
 }
 
@@ -55,62 +57,83 @@ async function main(): Promise<void> {
   const renderer = createRenderer();
   const camera = createCamera();
 
-  const paper = createPaper();
-  scene.add(paper);
-
   const handTracker = new HandTracker(renderer.xr);
-  for (const handMesh of handTracker.meshes) {
-    scene.add(handMesh);
-  }
-  for (const indicator of handTracker.indicators) {
-    scene.add(indicator);
-  }
+  for (const handMesh of handTracker.meshes) scene.add(handMesh);
+  for (const indicator of handTracker.indicators) scene.add(indicator);
+
+  const game = new Game(scene, handTracker);
+  // The virtual table moves with the layout when it recentres on the player.
+  const table = scene.getObjectByName("table");
+  if (table) game.rig.attach(table);
+
+  const mouse = new MousePointer(renderer.domElement, camera, {
+    down: (ray) => {
+      unlockAudio();
+      game.mouseDown(ray, (objs) => mouse.intersect(objs));
+    },
+    move: (ray) => game.mouseMove(ray),
+    up: () => game.mouseUp(),
+  });
 
   // IWER must be set up BEFORE the XR button is created, because the button
   // calls navigator.xr.isSessionSupported. If there's no real WebXR, install
   // IWER so that the button detects the emulated runtime.
   const realWebXR = await checkRealWebXR();
+  const device = realWebXR ? null : await setupIWER();
 
-  if (!realWebXR) {
-    await setupIWER();
+  // ?debug exposes internals for automated browser tests.
+  if (new URLSearchParams(location.search).has("debug")) {
+    Object.assign(window, { paperGarden: { game, camera, device, handTracker } });
   }
 
   const sessionInit: XRSessionInit = {
-    requiredFeatures: ["hand-tracking", "local-floor"],
-    optionalFeatures: ["local-floor", "bounded-floor", "layers"],
+    optionalFeatures: ["hand-tracking", "local-floor", "layers"],
   };
-
-  const button = XRButton.createButton(renderer, sessionInit);
-  document.body.appendChild(button);
+  document.body.appendChild(XRButton.createButton(renderer, sessionInit));
 
   // In passthrough (immersive-ar) the real room must show through, so drop the
-  // virtual background, fog and ground while the session runs.
+  // virtual background, fog, floor and table while the session runs.
   const background = scene.background;
   const fog = scene.fog;
-  const ground = scene.getObjectByName("ground");
+  const virtualRoom = ["ground", "table"]
+    .map((n) => scene.getObjectByName(n))
+    .filter((o): o is Object3D => !!o);
+  let needsRecenter = false;
   renderer.xr.addEventListener("sessionstart", () => {
+    needsRecenter = true;
+    unlockAudio();
+    mouse.active = false;
+    game.setDesktop(false);
     const session = renderer.xr.getSession();
     const passthrough = session?.environmentBlendMode !== "opaque";
     if (!passthrough) return;
     scene.background = null;
     scene.fog = null;
-    if (ground) ground.visible = false;
+    for (const o of virtualRoom) o.visible = false;
   });
   renderer.xr.addEventListener("sessionend", () => {
+    game.recenter(null);
+    mouse.active = true;
+    game.setDesktop(true);
     scene.background = background;
     scene.fog = fog;
-    if (ground) ground.visible = true;
+    for (const o of virtualRoom) o.visible = true;
   });
 
-  const clock = new Clock();
-
-  renderer.setAnimationLoop(() => {
-    // Subtle paper floating animation
-    paper.position.y = 1.1 + Math.sin(clock.elapsedTime * 0.8) * 0.015;
-    paper.rotation.z = Math.sin(clock.elapsedTime * 0.5) * 0.02;
-
+  const timer = new Timer();
+  renderer.setAnimationLoop((time) => {
+    timer.update(time);
+    const dt = Math.min(timer.getDelta(), 0.05);
+    if (needsRecenter && renderer.xr.isPresenting) {
+      // Wait for the first real head pose, then lay the table out around it.
+      const head = new Vector3().setFromMatrixPosition(renderer.xr.getCamera().matrixWorld);
+      if (head.y > 0.3) {
+        game.recenter(head);
+        needsRecenter = false;
+      }
+    }
     handTracker.update();
-
+    game.update(dt, timer.getElapsed());
     renderer.render(scene, camera);
   });
 

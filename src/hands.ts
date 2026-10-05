@@ -21,8 +21,6 @@ const PINCH_START_THRESHOLD = 0.018; // 1.8 cm
 const PINCH_END_THRESHOLD = 0.030; // 3.0 cm
 const SMOOTH_ALPHA = 0.35;
 
-const LOG_PINCH_MOVE = false;
-
 function createIndicatorMesh(): Mesh {
   const geo = new SphereGeometry(0.008, 16, 16);
   const mat = new MeshBasicMaterial({
@@ -145,16 +143,9 @@ export class HandTracker {
         indicator.visible = true;
 
         this.emit("pinchStart", { hand: handedness, point: state.smoothedPoint.clone() });
-        console.log(
-          `[Paper Garden] ${handedness.toUpperCase()} pinchStart`,
-          state.smoothedPoint,
-        );
 
         // Also emit pinchMove for the initial frame
         this.emit("pinchMove", { hand: handedness, point: state.smoothedPoint.clone() });
-        if (LOG_PINCH_MOVE) {
-          console.log(`[Paper Garden] ${handedness.toUpperCase()} pinchMove`);
-        }
       }
     } else {
       if (distance > PINCH_END_THRESHOLD) {
@@ -169,9 +160,6 @@ export class HandTracker {
       indicator.position.copy(state.smoothedPoint);
 
       this.emit("pinchMove", { hand: handedness, point: state.smoothedPoint.clone() });
-      if (LOG_PINCH_MOVE) {
-        console.log(`[Paper Garden] ${handedness.toUpperCase()} pinchMove`);
-      }
     }
   }
 
@@ -189,12 +177,21 @@ export class HandTracker {
     indicator.visible = false;
 
     this.emit("pinchEnd", { hand: handedness, point: state.smoothedPoint.clone() });
-    console.log(
-      `[Paper Garden] ${handedness.toUpperCase()} pinchEnd`,
-      state.smoothedPoint,
-    );
 
     state.hasSmoothed = false;
+  }
+
+  /** World position of a hand's index fingertip, for poking buttons. */
+  indexTip(hand: Handedness): Vector3 | null {
+    const group = hand === "left" ? this.leftHand : this.rightHand;
+    const tip = this.getJoints(group).indexTip;
+    if (!tip || !group.visible) return null;
+    tip.updateWorldMatrix(true, false);
+    return tip.getWorldPosition(new Vector3());
+  }
+
+  isPinching(hand: Handedness): boolean {
+    return (hand === "left" ? this.leftState : this.rightState).pinching;
   }
 
   update(): void {
