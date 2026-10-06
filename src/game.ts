@@ -43,10 +43,10 @@ type State =
   | "planeThrow"
   | "mail";
 
-/** How often to check the post for new planes, in seconds. */
-const POLL_EVERY = 45;
-/** At most one plane from a stranger every ten minutes keeps them special. */
-const RANDOM_PLANE_GAP_MS = 10 * 60 * 1000;
+/** How often to check the post for new planes (real time, so slow frames don't delay it). */
+const POLL_EVERY_MS = 15_000;
+/** At most one plane from a stranger every few minutes keeps them special. */
+const RANDOM_PLANE_GAP_MS = 3 * 60 * 1000;
 
 function todayString(): string {
   const d = new Date();
@@ -121,7 +121,8 @@ export class Game {
   private holdSamples: { p: Vector3; t: number }[] = [];
   private thrown = false;
   private openedPlane: PaperPlane | null = null;
-  private pollTimer = 3;
+  /** When the post was last checked; starts so the first check happens ~3 s after loading. */
+  private lastPoll = performance.now() - POLL_EVERY_MS + 3000;
   private polling = false;
   /** Buttons each fingertip is touching, so a poke fires once per touch. */
   private poked = { left: new Set<Button>(), right: new Set<Button>() };
@@ -587,6 +588,7 @@ export class Game {
 
   /** Opens the post. With `replyTo`, skips straight to choosing a note for that garden. */
   private openPost(replyTo: string | null): void {
+    this.checkMail();
     if (this.state === "fold") {
       this.stash = { model: this.model, mode: this.mode, step: this.paper.stepIndex };
     }
@@ -790,6 +792,12 @@ export class Game {
 
   // Receiving planes
 
+  /** Checks the post now (also called when the tab comes back into view). */
+  checkMail(): void {
+    this.lastPoll = performance.now();
+    void this.pollMail();
+  }
+
   private async pollMail(): Promise<void> {
     if (this.polling || !online) return;
     this.polling = true;
@@ -813,7 +821,8 @@ export class Game {
   }
 
   private deliverMail(): void {
-    if (this.post.busy || this.save.inbox.length === 0 || this.state !== "fold" || this.stateTime < 2.5) return;
+    const calm = this.state === "fold" || this.state === "alive";
+    if (this.post.busy || this.save.inbox.length === 0 || !calm || this.stateTime < 1.5) return;
     const plane = this.save.inbox[0];
     this.post.receive(plane, makePlaneMesh(plane.color));
     this.showToast("A paper plane landed by your mailbox! Pinch it to open.");
@@ -886,7 +895,7 @@ export class Game {
   private pinchStart(hand: Handedness, point: Vector3): void {
     if (this.activeHand) return;
     if (this.pressButtonAt(point, 0.04)) return;
-    if (this.state === "fold" && this.post.touchesWaiting(point, null)) {
+    if ((this.state === "fold" || this.state === "alive") && this.post.touchesWaiting(point, null)) {
       this.openMail();
     } else if (this.state === "planeThrow" && this.tryHoldPlane(point)) {
       this.activeHand = hand;
@@ -934,7 +943,7 @@ export class Game {
       if ((hit as Button).trigger()) sfx.click();
       return;
     }
-    if (this.state === "fold" && this.post.touchesWaiting(null, ray)) {
+    if ((this.state === "fold" || this.state === "alive") && this.post.touchesWaiting(null, ray)) {
       this.openMail();
       return;
     }
@@ -1001,11 +1010,7 @@ export class Game {
     else if (this.state === "planeThrow" && this.thrown && this.stateTime > 1.6) this.closePost();
 
     this.post.update(dt, time);
-    this.pollTimer -= dt;
-    if (this.pollTimer <= 0) {
-      this.pollTimer = POLL_EVERY;
-      void this.pollMail();
-    }
+    if (performance.now() - this.lastPoll > POLL_EVERY_MS) this.checkMail();
     this.deliverMail();
 
     if (this.toastTime > 0) {

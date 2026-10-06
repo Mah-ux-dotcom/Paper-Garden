@@ -149,6 +149,12 @@ async function main(): Promise<void> {
     renderer.render(scene, camera);
   });
 
+  // Browsers pause hidden tabs, so check for planes as soon as the game is back in view.
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") game.checkMail();
+  });
+  window.addEventListener("focus", () => game.checkMail());
+
   window.addEventListener("resize", () => {
     if (renderer.xr.isPresenting) return; // the headset owns the size while in XR
     camera.aspect = window.innerWidth / window.innerHeight;
