@@ -205,7 +205,7 @@ export class Game {
     MESSAGES.forEach((m, i) => {
       this.messageBtns.push(row(i % 2 === 0 ? -0.075 : 0.075, 0.07 - Math.floor(i / 2) * 0.047, new Button(m, () => this.chooseMessage(i), 0.14, 0.04)));
     });
-    this.throwBtn = row(-0.06, -0.18, new Button("Throw", () => this.throwPlane(null), 0.09, 0.034));
+    this.throwBtn = row(-0.065, -0.18, new Button("Throw it!", () => this.throwPlane(null), 0.11, 0.04, "rgba(226,140,60,0.95)"));
     this.replyBtn = row(-0.065, -0.18, new Button("Reply with a plane", () => this.reply(), 0.14, 0.038));
     this.doneBtn = row(0.075, -0.18, new Button("Done", () => this.closePost(), 0.09, 0.038, gray));
     this.mailNote = new Label("", {
@@ -666,10 +666,10 @@ export class Game {
     this.title.setText("Throw it!");
     this.instructions.setText(
       this.desktop
-        ? "Drag the plane forward and let go, or click Throw."
+        ? "Click the plane (or drag it up and let go) to send it. Or click Throw it!"
         : "Pinch the plane, toss it forward and let go. Or tap Throw.",
     );
-    this.cancelBtn.position.set(0.06, -0.18, 0.004);
+    this.cancelBtn.position.set(0.07, -0.18, 0.004);
     this.setVisibleButtons(this.throwBtn, this.cancelBtn);
   }
 
@@ -718,9 +718,18 @@ export class Game {
     const v = this.releaseVelocity();
     const s = this.holdSamples;
     const drag = s.length > 1 ? s[s.length - 1].p.clone().sub(s[0].p) : new Vector3();
-    if (!mouse && v.length() > 0.5 && v.z < 0.3) this.throwPlane(v);
-    else if (mouse && drag.z < -0.03) this.throwPlane(v.multiplyScalar(2.5).add(drag.normalize().multiplyScalar(2)));
-    else if (this.heldPlane) this.heldPlane.position.copy(this.planeRestPosition());
+    if (mouse) {
+      // Any drag sends it on its way (throwPlane always aims it forward), and a
+      // plain click on the plane counts as "send" too.
+      this.throwPlane(drag.length() > 0.02 ? v.multiplyScalar(2.5).add(drag.normalize().multiplyScalar(2)) : null);
+      return;
+    }
+    if (v.length() > 0.5 && v.z < 0.3) {
+      this.throwPlane(v);
+      return;
+    }
+    if (this.heldPlane) this.heldPlane.position.copy(this.planeRestPosition());
+    this.showToast("Toss it a bit faster, forward and away from you. Or tap Throw.");
   }
 
   /** Launches the plane. Without a velocity (the Throw button), it gets a gentle forward toss. */
@@ -747,7 +756,7 @@ export class Game {
     this.save.planesSent++;
     writeSave(this.save);
     void sendPlane(this.save.code, to, this.planeMessage, creature, this.paperColor()).then((ok) => {
-      if (!online) this.showToast("Your plane flew off into the sky!");
+      if (!online) this.showToast("Your plane flew off! (This version isn't connected to the online post, so nobody will receive it.)");
       else if (ok) this.showToast(to ? `Your plane is flying to garden ${to}!` : "Your plane is flying to a gardener somewhere in the world!");
       else this.showToast("Your plane got caught in the wind. Check your connection.");
     });
