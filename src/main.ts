@@ -45,11 +45,21 @@ function createRenderer(): WebGLRenderer {
 }
 
 function createCamera(): PerspectiveCamera {
-  // Desktop view: sitting at the table, looking down at the paper.
   const camera = new PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.01, 100);
+  resetDesktopCamera(camera);
+  return camera;
+}
+
+/**
+ * Desktop view: sitting at the table, looking down at the paper. While in XR,
+ * three.js moves this camera to the headset's pose, so it's reset on exit.
+ */
+function resetDesktopCamera(camera: PerspectiveCamera): void {
+  camera.fov = 55;
+  camera.aspect = window.innerWidth / window.innerHeight;
   camera.position.set(0.04, 1.26, 0.22);
   camera.lookAt(0.07, 1.0, -0.4);
-  return camera;
+  camera.updateProjectionMatrix();
 }
 
 async function main(): Promise<void> {
@@ -113,6 +123,8 @@ async function main(): Promise<void> {
   });
   renderer.xr.addEventListener("sessionend", () => {
     game.recenter(null);
+    resetDesktopCamera(camera);
+    renderer.setSize(window.innerWidth, window.innerHeight);
     mouse.active = true;
     game.setDesktop(true);
     scene.background = background;
@@ -138,6 +150,7 @@ async function main(): Promise<void> {
   });
 
   window.addEventListener("resize", () => {
+    if (renderer.xr.isPresenting) return; // the headset owns the size while in XR
     camera.aspect = window.innerWidth / window.innerHeight;
     camera.updateProjectionMatrix();
     renderer.setSize(window.innerWidth, window.innerHeight);

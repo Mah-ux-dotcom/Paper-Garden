@@ -183,7 +183,13 @@ export class Game {
     this.mailBtn = new Button("Paper planes", () => this.openPost(null), 0.12, 0.034, "rgba(79,124,172,0.95)");
     this.mailBtn.position.set(-0.24, 0.9, -0.37);
     this.mailBtn.rotation.set(-0.3, 0.45, 0);
-    this.codeSign = new Label(`Your garden code: ${this.save.code}`, { width: 0.13, height: 0.02, fontSize: 0.0085, radius: 0.008 });
+    // The online/offline tag shows at a glance whether planes can reach other gardens.
+    this.codeSign = new Label(`Your garden code: ${this.save.code} · ${online ? "online" : "offline"}`, {
+      width: 0.15,
+      height: 0.02,
+      fontSize: 0.0085,
+      radius: 0.008,
+    });
     this.codeSign.position.set(-0.24, 0.872, -0.375);
     this.codeSign.rotation.copy(this.mailBtn.rotation);
     this.rig.add(this.mailBtn, this.codeSign);
