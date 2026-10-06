@@ -24,12 +24,28 @@ Open the HTTPS link in the Meta Quest browser and press **Start XR**. On a deskt
 
 Everything is usable with one hand and works seated.
 
+## Paper planes
+
+Press **Paper planes** by the mailbox to send a note. Choose *anyone in the world* or type a friend's 6-digit garden code (shown under your mailbox), pick a note, fold the plane in three folds, then pinch it and toss it forward (or drag it forward with the mouse, or press *Throw*). Planes sent to you land by your mailbox: pinch one and it unfolds to show the note, and you can reply.
+
+Notes come from a fixed list, so there is no free text to moderate. Every new gardener gets a welcome plane after their first creature, so the post works even when playing alone.
+
+### Turning on the online post
+
+Planes travel through one Supabase table. Without it the game still runs: thrown planes fly off into the sky and only the welcome plane arrives.
+
+1. Create a Supabase project (in Bolt: connect Supabase from the project menu).
+2. Run [`supabase/planes.sql`](supabase/planes.sql) in the Supabase SQL editor.
+3. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` for the build (Bolt does this when Supabase is connected), then redeploy.
+
 ## Code map
 
 - `src/fold/engine.ts`: flat-fold geometry (pure TypeScript, no three.js)
 - `src/fold/models.ts`: the origami models; each step is "move this point to that point"
 - `src/paperView.ts`: the interactive sheet (grabbing, folding animation, guides)
 - `src/game.ts`: game flow (fold, comes alive, garden or fold it for real)
+- `src/planes/mail.ts`: sending and catching planes (Supabase REST, no SDK)
+- `src/planes/post.ts`: the mailbox, plane mesh, and planes flying in and out
 - `src/garden.ts`, `src/foldMesh.ts`, `src/ui.ts`, `src/sound.ts`, `src/save.ts`
 
 Sounds are synthesised with Web Audio, so there are no audio files. Progress is saved in `localStorage`.

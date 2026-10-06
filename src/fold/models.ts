@@ -130,3 +130,17 @@ export const MODELS: OrigamiModel[] = [
 export function modelById(id: string): OrigamiModel {
   return MODELS.find((m) => m.id === id) ?? MODELS[0];
 }
+
+/** The paper plane folded for the post; not a garden creature. */
+export const PLANE_MODEL: OrigamiModel = {
+  id: "plane",
+  name: "Paper plane",
+  steps: [
+    { from: [-A, 0], to: [0, A - 1], text: "Fold the left edge in to the middle line." },
+    { from: [A, 0], to: [0, A - 1], text: "Fold the right edge in to the middle line." },
+    { from: [-0.15, -0.2], to: [0.15, -0.2], text: "Fold it in half, left side over the right." },
+  ],
+  eyes: [],
+  idle: "sway",
+  creatureRotation: 0,
+};

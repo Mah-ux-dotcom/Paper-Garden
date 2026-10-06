@@ -1,8 +1,18 @@
 import { Group, Plane, Quaternion, Vector3, type Object3D, type Ray, type Scene } from "three";
-import { MODELS, modelById, type OrigamiModel } from "./fold/models";
+import { MODELS, PLANE_MODEL, modelById, type OrigamiModel } from "./fold/models";
 import { Garden, buildCreature } from "./garden";
 import type { HandTracker, Handedness } from "./hands";
 import { PaperView } from "./paperView";
+import {
+  MESSAGES,
+  WELCOME_TEXT,
+  catchRandomPlane,
+  fetchFriendPlanes,
+  online,
+  sendPlane,
+  type Plane as PaperPlane,
+} from "./planes/mail";
+import { PlanePost, makePlaneMesh } from "./planes/post";
 import { loadSave, writeSave, type FoldMode, type SaveData } from "./save";
 import { sfx } from "./sound";
 import { Button, Label } from "./ui";
@@ -20,7 +30,23 @@ const UNLOCK_EVERY = 3;
 /** Eye height the layout is designed around (seated, in metres). */
 const DESIGN_EYE_HEIGHT = 1.22;
 
-type State = "fold" | "alive" | "flying" | "real";
+type State =
+  | "fold"
+  | "alive"
+  | "flying"
+  | "real"
+  // Paper plane post:
+  | "planeTo"
+  | "planeCode"
+  | "planeMsg"
+  | "planeFold"
+  | "planeThrow"
+  | "mail";
+
+/** How often to check the post for new planes, in seconds. */
+const POLL_EVERY = 45;
+/** At most one plane from a stranger every ten minutes keeps them special. */
+const RANDOM_PLANE_GAP_MS = 10 * 60 * 1000;
 
 function todayString(): string {
   const d = new Date();
@@ -69,6 +95,36 @@ export class Game {
   /** Offset that lines the layout up with the player's head. */
   private base = new Vector3();
   desktop = true;
+
+  // Paper plane post
+  private post = new PlanePost();
+  private mailBtn: Button;
+  private codeSign: Label;
+  private codeDisplay: Label;
+  private mailNote: Label;
+  private anyoneBtn: Button;
+  private friendBtn: Button;
+  private cancelBtn: Button;
+  private okBtn: Button;
+  private throwBtn: Button;
+  private replyBtn: Button;
+  private doneBtn: Button;
+  private keypad: Button[] = [];
+  private messageBtns: Button[] = [];
+  /** The creature fold that the plane post interrupted, to resume afterwards. */
+  private stash: { model: OrigamiModel; mode: FoldMode; step: number } | null = null;
+  private planeTo: string | null = null;
+  private planeMessage = 0;
+  private codeEntry = "";
+  private heldPlane: Group | null = null;
+  private holdOffset = new Vector3();
+  private holdSamples: { p: Vector3; t: number }[] = [];
+  private thrown = false;
+  private openedPlane: PaperPlane | null = null;
+  private pollTimer = 3;
+  private polling = false;
+  /** Buttons each fingertip is touching, so a poke fires once per touch. */
+  private poked = { left: new Set<Button>(), right: new Set<Button>() };
 
   constructor(scene: Scene, private hands: HandTracker) {
     this.save = loadSave();
@@ -121,6 +177,49 @@ export class Game {
     this.nextBtn = row(0.07, -0.2, new Button("Next", () => this.realNav(1), 0.11, 0.038));
     this.updateSettingButtons();
 
+    // Paper plane post: a mailbox on the left of the table.
+    this.rig.add(this.post);
+    this.post.mailbox.position.set(-0.22, 0.76, -0.38);
+    this.mailBtn = new Button("Paper planes", () => this.openPost(null), 0.12, 0.034, "rgba(79,124,172,0.95)");
+    this.mailBtn.position.set(-0.24, 0.9, -0.37);
+    this.mailBtn.rotation.set(-0.3, 0.45, 0);
+    this.codeSign = new Label(`Your garden code: ${this.save.code}`, { width: 0.13, height: 0.02, fontSize: 0.0085, radius: 0.008 });
+    this.codeSign.position.set(-0.24, 0.872, -0.375);
+    this.codeSign.rotation.copy(this.mailBtn.rotation);
+    this.rig.add(this.mailBtn, this.codeSign);
+    this.buttons.push(this.mailBtn);
+
+    const gray = "rgba(110,104,96,0.92)";
+    this.anyoneBtn = row(0, 0.045, new Button("Anyone in the world", () => this.chooseDestination(null), 0.2, 0.042));
+    this.friendBtn = row(0, -0.015, new Button("A friend's garden", () => this.showKeypad(), 0.2, 0.042, "rgba(79,124,172,0.95)"));
+    this.cancelBtn = row(0, -0.18, new Button("Cancel", () => this.closePost(), 0.09, 0.034, gray));
+    this.codeDisplay = new Label("", { width: 0.2, height: 0.034, fontSize: 0.014, bold: true });
+    this.codeDisplay.position.set(0, 0.1, 0.004);
+    this.controls.add(this.codeDisplay);
+    const keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "Del", "0"];
+    keys.forEach((k, i) => {
+      const b = new Button(k, () => this.pressKey(k), 0.048, 0.034, k === "Del" ? gray : "rgba(79,124,172,0.95)");
+      this.keypad.push(row(-0.055 + (i % 3) * 0.055, 0.055 - Math.floor(i / 3) * 0.042, b));
+    });
+    this.okBtn = row(0.055, 0.055 - 3 * 0.042, new Button("OK", () => this.pressKey("OK"), 0.048, 0.034));
+    MESSAGES.forEach((m, i) => {
+      this.messageBtns.push(row(i % 2 === 0 ? -0.075 : 0.075, 0.07 - Math.floor(i / 2) * 0.047, new Button(m, () => this.chooseMessage(i), 0.14, 0.04)));
+    });
+    this.throwBtn = row(-0.06, -0.18, new Button("Throw", () => this.throwPlane(null), 0.09, 0.034));
+    this.replyBtn = row(-0.065, -0.18, new Button("Reply with a plane", () => this.reply(), 0.14, 0.038));
+    this.doneBtn = row(0.075, -0.18, new Button("Done", () => this.closePost(), 0.09, 0.038, gray));
+    this.mailNote = new Label("", {
+      width: 0.17,
+      height: 0.1,
+      fontSize: 0.0135,
+      background: "rgba(255,255,255,0)",
+      color: "#3a3530",
+      bold: true,
+      font: '"Segoe Print", "Bradley Hand", "Comic Sans MS", cursive',
+    });
+    this.mailNote.position.set(0, 0, 0.012);
+    this.controls.add(this.mailNote);
+
     // Rebuild the garden from the save.
     for (const c of this.save.garden) {
       const m = modelById(c.model);
@@ -150,7 +249,10 @@ export class Game {
   }
 
   private persist(): void {
-    this.save.current = { model: this.model.id, step: this.paper.stepIndex, mode: this.mode };
+    // While the plane post borrows the paper, keep saving the creature fold it interrupted.
+    this.save.current = this.stash
+      ? { model: this.stash.model.id, step: this.stash.step, mode: this.stash.mode }
+      : { model: this.model.id, step: this.paper.stepIndex, mode: this.mode };
     writeSave(this.save);
   }
 
@@ -207,7 +309,9 @@ export class Game {
     this.paper.sheet.position.set(0, 0, 0);
     this.paper.sheet.rotation.set(0, 0, 0);
     this.paper.mesh.setGlow(0);
-    this.setVisibleButtons(this.undoBtn, this.assistBtn, this.reachBtn);
+    this.setVisibleButtons(this.undoBtn, this.assistBtn, this.reachBtn, this.mailBtn);
+    this.codeDisplay.visible = false;
+    this.mailNote.visible = false;
     const title =
       this.mode === "daily" ? "Today's fold" : this.mode === "wish" ? `${this.wisherName()}'s wish` : "Next fold";
     this.title.setText(`${title}: ${this.model.name}`);
@@ -216,10 +320,11 @@ export class Game {
   }
 
   private updateInstructions(): void {
-    const n = this.model.steps.length;
+    const model = this.paper.model;
+    const n = model.steps.length;
     const i = this.paper.stepIndex;
     if (i >= n) return;
-    let text = `Step ${i + 1} of ${n}: ${this.model.steps[i].text}`;
+    let text = `Step ${i + 1} of ${n}: ${model.steps[i].text}`;
     if (this.firstFold && i === 0) {
       text += this.desktop
         ? "\nClick and drag the blue dot across the dashed line."
@@ -230,6 +335,11 @@ export class Game {
 
   private onFold(i: number): void {
     sfx.snap();
+    if (this.state === "planeFold") {
+      if (this.paper.done) this.enterThrow();
+      else this.updateInstructions();
+      return;
+    }
     if (i === 0 && this.firstFold) {
       this.firstFold = false;
       this.save.seenTutorial = true;
@@ -240,9 +350,9 @@ export class Game {
   }
 
   private undo(): void {
-    if (this.state === "fold" && this.paper.undo()) {
+    if ((this.state === "fold" || this.state === "planeFold") && this.paper.undo()) {
       sfx.swish();
-      this.persist();
+      if (this.state === "fold") this.persist();
       this.updateInstructions();
     }
   }
@@ -444,6 +554,11 @@ export class Game {
         messages.push(`New paper colour: ${PAPER_COLORS[count / UNLOCK_EVERY].name}!`);
         setTimeout(() => sfx.fanfare(), 250);
       }
+      if (!this.save.welcomed) {
+        // Every new gardener gets a plane, so the post makes sense even when playing alone.
+        this.save.welcomed = true;
+        this.save.inbox.push({ id: 0, from: "team", message: -1, creature: "puppy", color: PAPER_COLORS[0].color });
+      }
       if (messages.length === 0) messages.push(`${count} creatures in your garden`);
       this.showToast(messages.join("\n"));
 
@@ -462,6 +577,285 @@ export class Game {
     this.toastTime = 3 + text.length * 0.03;
   }
 
+  // ---------- Paper plane post ----------
+
+  /** Opens the post. With `replyTo`, skips straight to choosing a note for that garden. */
+  private openPost(replyTo: string | null): void {
+    if (this.state === "fold") {
+      this.stash = { model: this.model, mode: this.mode, step: this.paper.stepIndex };
+    }
+    this.paper.visible = false;
+    this.guide.visible = false;
+    this.mailNote.visible = false;
+    if (replyTo) {
+      this.chooseDestination(replyTo);
+      return;
+    }
+    this.state = "planeTo";
+    this.title.setText("Send a paper plane");
+    this.instructions.setText(
+      online
+        ? "Who should it fly to? Anyone in the world, or a friend's garden code."
+        : "You're offline, so your plane will fly off into the sky.",
+    );
+    this.cancelBtn.position.set(0, -0.18, 0.004);
+    this.setVisibleButtons(this.anyoneBtn, ...(online ? [this.friendBtn] : []), this.cancelBtn);
+  }
+
+  private showKeypad(): void {
+    this.state = "planeCode";
+    this.codeEntry = "";
+    this.title.setText("A friend's garden");
+    this.instructions.setText("Type their 6-digit garden code. They can see it next to their mailbox.");
+    this.updateCodeDisplay();
+    this.codeDisplay.visible = true;
+    this.cancelBtn.position.set(0, -0.18, 0.004);
+    this.setVisibleButtons(...this.keypad, this.okBtn, this.cancelBtn);
+  }
+
+  private updateCodeDisplay(): void {
+    this.codeDisplay.setText(`Code: ${this.codeEntry.padEnd(6, "_").split("").join(" ")}`);
+    this.okBtn.enabled = this.codeEntry.length === 6;
+  }
+
+  private pressKey(k: string): void {
+    if (k === "Del") this.codeEntry = this.codeEntry.slice(0, -1);
+    else if (k === "OK") {
+      if (this.codeEntry.length === 6) this.chooseDestination(this.codeEntry);
+      return;
+    } else if (this.codeEntry.length < 6) this.codeEntry += k;
+    this.updateCodeDisplay();
+  }
+
+  private chooseDestination(to: string | null): void {
+    this.planeTo = to;
+    this.state = "planeMsg";
+    this.codeDisplay.visible = false;
+    this.title.setText("Pick a note");
+    this.instructions.setText(`It will fly to ${to ? `garden ${to}` : "anyone in the world"}.`);
+    this.cancelBtn.position.set(0, -0.18, 0.004);
+    this.setVisibleButtons(...this.messageBtns, this.cancelBtn);
+  }
+
+  private chooseMessage(i: number): void {
+    this.planeMessage = i;
+    this.state = "planeFold";
+    this.stateTime = 0;
+    this.paper.setModel(PLANE_MODEL, 0);
+    this.paper.setColor(this.paperColor());
+    this.paper.visible = true;
+    this.paper.setInteractive(true);
+    this.title.setText("Fold your paper plane");
+    this.updateInstructions();
+    this.cancelBtn.position.set(0.06, -0.18, 0.004);
+    this.setVisibleButtons(this.undoBtn, this.cancelBtn);
+  }
+
+  private planeRestPosition(): Vector3 {
+    return this.paper.position.clone().add(new Vector3(0, 0.04, 0.02));
+  }
+
+  private enterThrow(): void {
+    this.state = "planeThrow";
+    this.stateTime = 0;
+    this.thrown = false;
+    this.paper.visible = false;
+    this.heldPlane = makePlaneMesh(this.paperColor());
+    this.heldPlane.position.copy(this.planeRestPosition());
+    this.rig.add(this.heldPlane);
+    this.title.setText("Throw it!");
+    this.instructions.setText(
+      this.desktop
+        ? "Drag the plane forward and let go, or click Throw."
+        : "Pinch the plane, toss it forward and let go. Or tap Throw.",
+    );
+    this.cancelBtn.position.set(0.06, -0.18, 0.004);
+    this.setVisibleButtons(this.throwBtn, this.cancelBtn);
+  }
+
+  /** Picks up the plane if the pinch is close to it, or the mouse ray passes near it. */
+  private tryHoldPlane(point: Vector3, ray: Ray | null = null): boolean {
+    if (this.state !== "planeThrow" || !this.heldPlane || this.thrown) return false;
+    const p = this.heldPlane.getWorldPosition(new Vector3());
+    const near = ray ? ray.distanceToPoint(p) < 0.06 : p.distanceTo(point) < 0.1;
+    if (!near) return false;
+    this.holdOffset.copy(p).sub(point);
+    this.holdSamples = [{ p: point.clone(), t: performance.now() }];
+    return true;
+  }
+
+  private movePlane(point: Vector3): void {
+    if (!this.heldPlane) return;
+    const world = point.clone().add(this.holdOffset);
+    this.heldPlane.position.copy(this.rig.worldToLocal(world));
+    this.holdSamples.push({ p: point.clone(), t: performance.now() });
+    if (this.holdSamples.length > 12) this.holdSamples.shift();
+  }
+
+  /** Hand speed over the last ~150 ms, in m/s, world space. */
+  private releaseVelocity(): Vector3 {
+    const s = this.holdSamples;
+    if (s.length < 2) return new Vector3();
+    const last = s[s.length - 1];
+    // Earliest sample in the window, but always at least one step back, so slow
+    // devices that report rarely still get a speed.
+    let first = s[s.length - 2];
+    for (const x of s) {
+      if (last.t - x.t <= 150) {
+        if (x !== last) first = x;
+        break;
+      }
+    }
+    const dt = Math.max(0.016, (last.t - first.t) / 1000);
+    return last.p.clone().sub(first.p).divideScalar(dt);
+  }
+
+  /**
+   * Hands throw by speed. With a mouse, dragging the plane forward a few
+   * centimetres and letting go is enough: a desk mouse can't flick like an arm.
+   */
+  private releasePlane(mouse: boolean): void {
+    const v = this.releaseVelocity();
+    const s = this.holdSamples;
+    const drag = s.length > 1 ? s[s.length - 1].p.clone().sub(s[0].p) : new Vector3();
+    if (!mouse && v.length() > 0.5 && v.z < 0.3) this.throwPlane(v);
+    else if (mouse && drag.z < -0.03) this.throwPlane(v.multiplyScalar(2.5).add(drag.normalize().multiplyScalar(2)));
+    else if (this.heldPlane) this.heldPlane.position.copy(this.planeRestPosition());
+  }
+
+  /** Launches the plane. Without a velocity (the Throw button), it gets a gentle forward toss. */
+  private throwPlane(vel: Vector3 | null): void {
+    if (this.state !== "planeThrow" || !this.heldPlane || this.thrown) return;
+    const v = vel ? vel.clone() : new Vector3(0, 0.5, -2.2);
+    // Planes always head away from the player, however the hand moved.
+    v.z = Math.min(v.z, -0.8);
+    const speed = Math.min(4.5, Math.max(1.8, v.length() * 1.4));
+    v.normalize().multiplyScalar(speed).add(new Vector3(0, 0.5, 0));
+    this.rig.parent!.attach(this.heldPlane);
+    this.post.launch(this.heldPlane, v);
+    this.heldPlane = null;
+    this.thrown = true;
+    this.stateTime = 0;
+    this.activeHand = null;
+    sfx.whoosh();
+    this.setVisibleButtons();
+    this.title.setText("Whoosh!");
+    this.instructions.setText("");
+
+    const to = this.planeTo;
+    const creature = this.save.garden[this.save.garden.length - 1]?.model ?? "puppy";
+    this.save.planesSent++;
+    writeSave(this.save);
+    void sendPlane(this.save.code, to, this.planeMessage, creature, this.paperColor()).then((ok) => {
+      if (!online) this.showToast("Your plane flew off into the sky!");
+      else if (ok) this.showToast(to ? `Your plane is flying to garden ${to}!` : "Your plane is flying to a gardener somewhere in the world!");
+      else this.showToast("Your plane got caught in the wind. Check your connection.");
+    });
+  }
+
+  /** Returns to the creature fold the post interrupted. */
+  private closePost(): void {
+    if (this.heldPlane) {
+      this.heldPlane.removeFromParent();
+      this.heldPlane = null;
+    }
+    this.openedPlane = null;
+    this.codeDisplay.visible = false;
+    this.mailNote.visible = false;
+    const stash = this.stash;
+    this.stash = null;
+    if (stash) {
+      this.model = stash.model;
+      this.mode = stash.mode;
+      this.paper.setColor(this.paperColor());
+      this.paper.setModel(stash.model, stash.step);
+    }
+    this.enterFold();
+  }
+
+  // Receiving planes
+
+  private async pollMail(): Promise<void> {
+    if (this.polling || !online) return;
+    this.polling = true;
+    try {
+      const friends = await fetchFriendPlanes(this.save.code, this.save.lastFriendPlane);
+      for (const p of friends) {
+        this.save.inbox.push(p);
+        this.save.lastFriendPlane = Math.max(this.save.lastFriendPlane, p.id);
+      }
+      if (Date.now() - this.save.lastRandomCatch > RANDOM_PLANE_GAP_MS) {
+        const caught = await catchRandomPlane(this.save.code);
+        if (caught) {
+          this.save.inbox.push(caught);
+          this.save.lastRandomCatch = Date.now();
+        }
+      }
+      writeSave(this.save);
+    } finally {
+      this.polling = false;
+    }
+  }
+
+  private deliverMail(): void {
+    if (this.post.busy || this.save.inbox.length === 0 || this.state !== "fold" || this.stateTime < 2.5) return;
+    const plane = this.save.inbox[0];
+    this.post.receive(plane, makePlaneMesh(plane.color));
+    this.showToast("A paper plane landed by your mailbox! Pinch it to open.");
+  }
+
+  private openMail(): void {
+    const plane = this.post.takeWaiting();
+    if (!plane) return;
+    this.save.inbox.shift();
+    this.stash = { model: this.model, mode: this.mode, step: this.paper.stepIndex };
+    writeSave(this.save);
+    this.openedPlane = plane;
+    this.state = "mail";
+    this.stateTime = 0;
+    this.paper.visible = false;
+    this.guide.visible = true;
+    this.guide.setColor(plane.color);
+    this.guide.setModel(PLANE_MODEL, PLANE_MODEL.steps.length);
+    this.title.setText("A paper plane!");
+    this.instructions.setText("Unfolding...");
+    this.setVisibleButtons();
+    sfx.crinkle();
+  }
+
+  private animateMail(): void {
+    const plane = this.openedPlane;
+    if (!plane || this.mailNote.visible) return;
+    // Unfold the plane one crease at a time, last fold first.
+    const per = 0.55;
+    const n = PLANE_MODEL.steps.length;
+    const t = this.stateTime - 0.3;
+    if (t < 0) return;
+    const k = Math.floor(t / per);
+    if (k < n) {
+      const f = (t % per) / per;
+      if (f < 0.1 && this.guide.stepIndex !== n - 1 - k) sfx.crinkle();
+      this.guide.preview(n - 1 - k, Math.PI * (1 - ease(f)));
+      return;
+    }
+    this.guide.preview(0, 0);
+    const text = plane.message < 0 ? WELCOME_TEXT : MESSAGES[plane.message] ?? MESSAGES[0];
+    this.mailNote.setText(text);
+    this.mailNote.visible = true;
+    const fromTeam = plane.from === "team";
+    this.title.setText(fromTeam ? "A note from the team" : `From garden ${plane.from}`);
+    this.instructions.setText(fromTeam ? "Welcome!" : `Their ${modelById(plane.creature).name} helped fold it.`);
+    this.setVisibleButtons(...(fromTeam || !online ? [] : [this.replyBtn]), this.doneBtn);
+    sfx.alive();
+  }
+
+  private reply(): void {
+    const to = this.openedPlane?.from;
+    this.openedPlane = null;
+    this.mailNote.visible = false;
+    if (to) this.openPost(to);
+  }
+
   // ---------- Input ----------
 
   private pressButtonAt(point: Vector3, depth: number): boolean {
@@ -477,7 +871,12 @@ export class Game {
   private pinchStart(hand: Handedness, point: Vector3): void {
     if (this.activeHand) return;
     if (this.pressButtonAt(point, 0.04)) return;
-    if (this.state === "fold" && this.paper.tryGrab(point)) {
+    if (this.state === "fold" && this.post.touchesWaiting(point, null)) {
+      this.openMail();
+    } else if (this.state === "planeThrow" && this.tryHoldPlane(point)) {
+      this.activeHand = hand;
+      sfx.crinkle();
+    } else if ((this.state === "fold" || this.state === "planeFold") && this.paper.tryGrab(point)) {
       this.activeHand = hand;
       sfx.crinkle();
     } else if (this.state === "real") {
@@ -487,13 +886,15 @@ export class Game {
 
   private pinchMove(hand: Handedness, point: Vector3): void {
     if (this.activeHand !== hand) return;
-    this.dragTo(point);
+    if (this.state === "planeThrow") this.movePlane(point);
+    else this.dragTo(point);
   }
 
   private pinchEnd(hand: Handedness): void {
     if (this.activeHand !== hand) return;
     this.activeHand = null;
-    if (this.paper.release(this.save.assist) === "cancelled") sfx.swish();
+    if (this.state === "planeThrow") this.releasePlane(false);
+    else if (this.paper.release(this.save.assist) === "cancelled") sfx.swish();
   }
 
   private dragTo(point: Vector3): void {
@@ -518,31 +919,40 @@ export class Game {
       if ((hit as Button).trigger()) sfx.click();
       return;
     }
-    if (this.state === "fold") {
-      const p = this.paperPlanePoint(ray);
-      if (p && this.paper.tryGrab(p)) {
-        this.activeHand = "mouse";
-        sfx.crinkle();
-      }
+    if (this.state === "fold" && this.post.touchesWaiting(null, ray)) {
+      this.openMail();
+      return;
+    }
+    const p = this.paperPlanePoint(ray);
+    if (!p) return;
+    if (this.state === "planeThrow" && this.tryHoldPlane(p, ray)) {
+      this.activeHand = "mouse";
+      sfx.crinkle();
+    } else if ((this.state === "fold" || this.state === "planeFold") && this.paper.tryGrab(p)) {
+      this.activeHand = "mouse";
+      sfx.crinkle();
     }
   }
 
   mouseMove(ray: Ray): void {
     if (this.activeHand !== "mouse") return;
     const p = this.paperPlanePoint(ray);
-    if (p) this.dragTo(p);
+    if (!p) return;
+    if (this.state === "planeThrow") this.movePlane(p);
+    else this.dragTo(p);
   }
 
   mouseUp(): void {
     if (this.activeHand !== "mouse") return;
     this.activeHand = null;
-    if (this.paper.release(this.save.assist) === "cancelled") sfx.swish();
+    if (this.state === "planeThrow") this.releasePlane(true);
+    else if (this.paper.release(this.save.assist) === "cancelled") sfx.swish();
   }
 
   /** Switches hint text between mouse and hand instructions. */
   setDesktop(desktop: boolean): void {
     this.desktop = desktop;
-    if (this.state === "fold") this.updateInstructions();
+    if (this.state === "fold" || this.state === "planeFold") this.updateInstructions();
   }
 
   // ---------- Frame ----------
@@ -554,19 +964,34 @@ export class Game {
     this.garden.update(dt, time);
     for (const b of this.buttons) b.tick(dt);
 
-    // Poke buttons with an index fingertip.
+    // Poke buttons with an index fingertip: one press each time the finger goes in.
     for (const hand of ["left", "right"] as const) {
-      if (this.hands.isPinching(hand)) continue;
-      const tip = this.hands.indexTip(hand);
-      if (!tip) continue;
+      const touching = this.poked[hand];
+      const tip = this.hands.isPinching(hand) ? null : this.hands.indexTip(hand);
       for (const b of this.buttons) {
-        if (b.isShown() && b.contains(tip, 0.012, 0.003) && b.trigger()) sfx.click();
+        const inside = !!tip && b.isShown() && b.contains(tip, 0.012, 0.003);
+        if (inside && !touching.has(b)) {
+          touching.add(b);
+          if (b.trigger()) sfx.click();
+        } else if (!inside) {
+          touching.delete(b);
+        }
       }
     }
 
     if (this.state === "alive") this.animateAlive(time);
     else if (this.state === "real") this.animateReal();
     else if (this.state === "flying") this.animateFlight(dt);
+    else if (this.state === "mail") this.animateMail();
+    else if (this.state === "planeThrow" && this.thrown && this.stateTime > 1.6) this.closePost();
+
+    this.post.update(dt, time);
+    this.pollTimer -= dt;
+    if (this.pollTimer <= 0) {
+      this.pollTimer = POLL_EVERY;
+      void this.pollMail();
+    }
+    this.deliverMail();
 
     if (this.toastTime > 0) {
       this.toastTime -= dt;

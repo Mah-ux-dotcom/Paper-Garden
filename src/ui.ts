@@ -17,6 +17,7 @@ interface LabelStyle {
   color?: string;
   bold?: boolean;
   radius?: number;
+  font?: string;
 }
 
 function roundRect(ctx: CanvasRenderingContext2D, w: number, h: number, r: number): void {
@@ -77,6 +78,7 @@ export class Label extends Mesh {
       color: "#2b2a28",
       bold: false,
       radius: 0.01,
+      font: 'system-ui, -apple-system, "Segoe UI", sans-serif',
       ...style,
     };
     this.renderOrder = 10;
@@ -95,7 +97,7 @@ export class Label extends Mesh {
       roundRect(ctx, width, height, s.radius * PX_PER_M);
       ctx.fill();
       const fontPx = s.fontSize * PX_PER_M;
-      ctx.font = `${s.bold ? "600" : "400"} ${fontPx}px system-ui, -apple-system, "Segoe UI", sans-serif`;
+      ctx.font = `${s.bold ? "600" : "400"} ${fontPx}px ${s.font}`;
       ctx.fillStyle = s.color;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
@@ -113,7 +115,7 @@ export class Label extends Mesh {
  */
 export class Button extends Label {
   enabled = true;
-  private cooldown = 0;
+  private lastTrigger = 0;
   private press = 0;
   private bg: string;
 
@@ -156,15 +158,17 @@ export class Button extends Label {
 
   /** Runs the click handler unless the button was just pressed. Returns true if it fired. */
   trigger(): boolean {
-    if (this.cooldown > 0 || !this.isShown()) return false;
-    this.cooldown = 0.5;
+    // A short real-time guard against double clicks; fingertip pokes are
+    // de-duplicated by the caller (one trigger per touch).
+    const now = performance.now();
+    if (now - this.lastTrigger < 180 || !this.isShown()) return false;
+    this.lastTrigger = now;
     this.press = 1;
     this.onClick();
     return true;
   }
 
   tick(dt: number): void {
-    this.cooldown = Math.max(0, this.cooldown - dt);
     this.press = Math.max(0, this.press - dt * 6);
     this.scale.setScalar(1 - this.press * 0.08);
   }

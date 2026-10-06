@@ -99,6 +99,11 @@ export const sfx = {
   fanfare(): void {
     [392, 523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((f, i) => tone(f, 0.6, 0.13, i * 0.07));
   },
+  /** A paper plane leaving the hand. */
+  whoosh(): void {
+    noise(0.5, 900, 0.5, 0.25);
+    noise(0.35, 2600, 0.8, 0.12, 0.08);
+  },
   step(): void {
     tone(740, 0.12, 0.1);
   },

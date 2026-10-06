@@ -1,4 +1,5 @@
 import { STARTER_MODELS } from "./fold/models";
+import { newGardenCode, type Plane } from "./planes/mail";
 
 // Progress lives in localStorage. Every read and write is guarded: storage can
 // be missing or blocked (private windows, previews), and the game must still run.
@@ -25,6 +26,14 @@ export interface SaveData {
   assist: boolean;
   near: boolean;
   seenTutorial: boolean;
+  /** This garden's address for paper planes. */
+  code: string;
+  /** Planes that arrived but haven't been opened yet. */
+  inbox: Plane[];
+  lastFriendPlane: number;
+  lastRandomCatch: number;
+  welcomed: boolean;
+  planesSent: number;
 }
 
 const KEY = "paper-garden-save";
@@ -41,6 +50,12 @@ export function defaultSave(): SaveData {
     assist: true,
     near: false,
     seenTutorial: false,
+    code: newGardenCode(),
+    inbox: [],
+    lastFriendPlane: 0,
+    lastRandomCatch: 0,
+    welcomed: false,
+    planesSent: 0,
   };
 }
 
