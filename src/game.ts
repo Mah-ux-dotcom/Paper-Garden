@@ -340,7 +340,10 @@ export class Game {
 
   private updateRealText(): void {
     const n = this.model.steps.length;
-    const intro = this.realStep === 0 ? "Grab a square of real paper and put it on your desk, turned like a diamond.\n" : "";
+    // This mode is for real paper: the sheet here only demonstrates, it can't be grabbed.
+    const next = this.desktop ? "click Next" : "pinch or tap Next";
+    const intro =
+      this.realStep === 0 ? `Use a real square of paper, turned like a diamond. Watch, copy each fold, then ${next}.\n` : "";
     this.instructions.setText(`${intro}Step ${this.realStep + 1} of ${n}: ${this.model.steps[this.realStep].text}`);
     this.nextBtn.setLabel(this.realStep === n - 1 ? "I did it!" : "Next");
     this.backBtn.enabled = this.realStep > 0;
